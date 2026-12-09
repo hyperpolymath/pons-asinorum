@@ -10,8 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 
 use crate::engine::ScanReport;
-use crate::finding::{EvidenceClass, Finding, Severity, Tier};
-use crate::report::SPECULATIVE_SUFFIX;
+use crate::finding::{EvidenceClass, Finding, Tier};
 
 const SARIF_SCHEMA: &str = "https://json.schemastore.org/sarif-2.1.0.json";
 const INFORMATION_URI: &str = "https://github.com/hyperpolymath/pons-asinorum";
@@ -130,30 +129,22 @@ fn artifact_uri(file: &str, root: &str) -> String {
 
 /// SARIF severity for a finding.
 ///
-/// The `SPECULATIVE` check comes **first** and unconditionally: Appendix E
-/// requires T3 to render as `"note"` whatever its own severity says. A
-/// speculative finding must never arrive in a code-scanning UI wearing the
-/// colour of a verdict.
+/// Delegates to [`crate::verdict::sarif_level`], which owns the mapping because
+/// the same table is published as data for consumers. That function keeps the
+/// `SPECULATIVE` check **first** and unconditional: Appendix E requires T3 to
+/// render as `"note"` whatever its own severity says. A speculative finding
+/// must never arrive in a code-scanning UI wearing the colour of a verdict.
 fn level_of(f: &Finding) -> &'static str {
-    if f.evidence() == EvidenceClass::Speculative {
-        return "note";
-    }
-    match f.severity() {
-        Severity::Error => "error",
-        Severity::Warn => "warning",
-        Severity::Info => "note",
-    }
+    crate::verdict::sarif_level(f.evidence(), f.severity())
 }
 
 /// Appendix E's fixed rank table: how much attention the evidence class has
-/// earned, independent of severity.
+/// earned, independent of severity. Owned by [`crate::verdict::sarif_rank`] so
+/// the published matrix cannot state a different number than this reporter
+/// emits; note that this rank is *not* an aggregation weight — see
+/// [`crate::verdict::evidence_weight`].
 fn rank_of(evidence: EvidenceClass) -> f64 {
-    match evidence {
-        EvidenceClass::Heuristic => 50.0,
-        EvidenceClass::Dataflow => 80.0,
-        EvidenceClass::Protocol => 70.0,
-        EvidenceClass::Speculative => 20.0,
-    }
+    f64::from(crate::verdict::sarif_rank(evidence))
 }
 
 /// `div-by-literal-zero` -> `DivByLiteralZero`. SARIF wants a readable
@@ -173,11 +164,13 @@ fn descriptor_name(id: &str) -> String {
 }
 
 fn message_text(f: &Finding) -> String {
-    if f.evidence() == EvidenceClass::Speculative {
-        format!("{}{}", f.message(), SPECULATIVE_SUFFIX)
-    } else {
-        f.message().to_string()
-    }
+    // The suffix is the published `demotion_suffix`, not a copy of it: a second
+    // literal here could drift from what the matrix promises.
+    format!(
+        "{}{}",
+        f.message(),
+        crate::verdict::demotion_suffix(f.evidence())
+    )
 }
 
 #[derive(Serialize)]
@@ -453,7 +446,7 @@ pub fn render(report: &ScanReport) -> anyhow::Result<String> {
                 // The scan itself completed: per ADR-0005 a skipped subtree is
                 // a partial result, not an operational failure. Consumers can
                 // opt into `--fail-on-skips` at the CLI for a hard gate.
-                execution_successful: report.files_scanned > 0,
+                execution_successful: report.coverage_status() != "no-applicable-input",
                 properties: serde_json::json!({"coverageStatus":report.coverage_status(),
                     "exitCode": report.exit_code,
                     "inventory":report.inventory, "coverageFailures":report.coverage_failures}),
@@ -486,6 +479,7 @@ pub fn render(report: &ScanReport) -> anyhow::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::finding::Severity;
     use crate::report::{assert_golden, fixture};
 
     /// The SARIF 2.1.0 schema, bundled rather than fetched: a validator that
@@ -737,9 +731,8 @@ mod tests {
             .as_array()
             .unwrap()
             .is_empty());
-        report.files_scanned = 0;
-        let v: serde_json::Value = serde_json::from_str(&render(&report).unwrap()).unwrap();
-        assert_eq!(v["runs"][0]["invocations"][0]["executionSuccessful"], false);
+        // Empty input and parse-only scans are exercised through the real CLI
+        // in tests/coverage.rs, with consistent inventories and file counts.
     }
     #[test]
     fn invocations_remains_present_when_nothing_was_skipped() {
@@ -797,7 +790,7 @@ mod tests {
         assert_eq!(spec.severity(), Severity::Error);
         assert_eq!(level_of(spec), "note");
         assert_eq!(rank_of(spec.evidence()), 20.0);
-        assert!(message_text(spec).ends_with(SPECULATIVE_SUFFIX));
+        assert!(message_text(spec).ends_with(crate::verdict::demotion_suffix(spec.evidence())));
     }
 
     #[test]

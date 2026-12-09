@@ -113,8 +113,9 @@ pub struct ScanReport {
     pub exit_code: Option<u8>,
     pub anchors: std::collections::BTreeMap<String, String>,
     pub coverage_failures: Vec<String>,
-    /// The root exactly as the caller gave it — never canonicalised, so
-    /// relative invocations stay relative in the output.
+    /// Normal scans use an absolute root without resolving symbolic links.
+    /// Explicit `scan_files` callers retain their supplied label. Absolute
+    /// roots may contain checkout details; exchange keys are root-relative.
     pub root: String,
     pub findings: Vec<Finding>,
     pub files_scanned: usize,
@@ -129,7 +130,15 @@ pub struct ScanReport {
 
 impl ScanReport {
     pub fn coverage_status(&self) -> &'static str {
-        if self.files_scanned == 0 {
+        if self.files_scanned == 0
+            && self.coverage_failures.is_empty()
+            && self.inventory.iter().all(|entry| {
+                matches!(
+                    entry.outcome,
+                    Outcome::Unsupported | Outcome::ExcludedByPolicy
+                )
+            })
+        {
             "no-applicable-input"
         } else if !self.skipped.is_empty()
             || !self.coverage_failures.is_empty()
@@ -189,6 +198,10 @@ impl Engine {
     /// splitting them by which layer noticed would only invite a consumer to
     /// handle one and miss the others.
     pub fn scan(&self, root: &Path) -> anyhow::Result<ScanReport> {
+        // Absolute roots disambiguate POSIX filenames that resemble Windows
+        // drive paths without requiring access to the producer's filesystem.
+        let absolute_root = std::path::absolute(root)?;
+        let root = absolute_root.as_path();
         let discovery = source::discover(root)?;
         let mut report = self.scan_files(root, &discovery.files);
         report.inventory.extend(discovery.inventory);
@@ -534,6 +547,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_directory_the_walker_could_not_enter_is_reported_alongside_the_findings() {
         use std::os::unix::fs::PermissionsExt as _;
 
