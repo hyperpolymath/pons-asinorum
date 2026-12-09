@@ -3,6 +3,281 @@
 
 == Unreleased — 0.1.0-dev.1
 
+=== Added
+
+* The three things a repinning consumer needs are now published, and each one is
+  a fact the code checks rather than a promise the docs make.
+
+  **The report contract is versioned, and 0.4.0 is frozen.** The envelope moves
+  to 0.5.0 with three appended keys: `findings[].semantic_fingerprint`,
+  `counts.actionable` and `counts.demoted_speculative`. Additive in both
+  directions, and the bump is still taken, because a consumer has to be able to
+  tell whether a report carries the corroboration key at all. `0.4.0` does not
+  disappear: `schemas/scan-0.4.0.json` is byte-pinned by
+  `FROZEN_0_4_0_SCHEMA_BLAKE3` (a test recomputes the digest, so editing the
+  frozen file fails the build instead of a consumer), and `pons
+  validate-report` still accepts a 0.4.0 report — the version *declared inside
+  the document* selects the schema, so a 0.4.0 declaration cannot carry a 0.5.0
+  key. `schemas/index.json` lists every published artifact with its version,
+  status and BLAKE3 digest, and `schemas/README.adoc` states the freeze rule and
+  how to add a version.
+
+  **The severity × evidence matrix is published as data.**
+  `schemas/verdict-matrix-1.0.0.json` carries all twelve (severity, evidence)
+  cells with `sarif_level`, `aggregate_weight`, `counts_toward_verdict`,
+  `gate_eligible`, `count_bucket` and `demotion_suffix`, plus both scales and the
+  corroboration recipe. It is generated from `crates/pons-core/src/verdict.rs`,
+  which is now the single home of the SARIF level and rank tables, the
+  evidence-contract confidence labels and the `--fail-on` rank, so the published
+  document cannot state a different number from the reporter; a drift test fails
+  if the committed file and the code disagree.
+
+  **Every finding carries a semantic fingerprint.**
+  `findings[].semantic_fingerprint` is BLAKE3 over
+  `pons-corroboration-v1`, the root-relative path, the 1-based start line and
+  the evidence class — a *site*, not a finding, so a grid can mark Pons's
+  finding and a panic-attack or Hypatia finding at the same line as one
+  corroborated site instead of double-counting the overlap. It deliberately
+  ignores the rule id, the producer and the severity. The record fingerprint is
+  unchanged and still does the other job (one finding, rule id plus a
+  whitespace-folded anchor). `validate-report` recomputes the key rather than
+  checking its shape, so a producer cannot point a finding at an arbitrary site.
+
+  **`SPECULATIVE` is demoted numerically as well as visually.** The demoted
+  bucket has an aggregate weight of **zero** at every severity, `counts.actionable`
+  excludes it, and `validate-report` rejects a document whose
+  `actionable + demoted_speculative` does not account for `counts.total` — the
+  demotion is a number in the contract, not a convention a reader might miss.
+  The human summary gains a `verdict:` line separating the two. Appendix E's
+  SARIF `rank` of 20 is kept, on purpose and published as a *different* number:
+  a guess stays visible and adds nothing.
+
+* Tests for all of it, including the ones that make the claims non-vacuous: a
+  frozen 0.4.0 report still validates through the binary, a 0.4.0 declaration
+  carrying a 0.5.0 key is rejected, an unknown version is refused rather than
+  validated against the nearest shape, a forged corroboration key is rejected,
+  and the frozen schema digest is recomputed from disk.
+
+=== Added (verification lane)
+
+* The estate's Creusot gate is now called by this repository
+  (`.github/workflows/creusot-gate.yml`) at the same cicd-suite pin as the
+  estate audit, instead of only arriving inside the audit's `languages`
+  component. Nothing is proved by this and nothing claims to be: measured with
+  the gate's own `detect` and `theatre` phases on this tree, `obligations=false
+  claims=false contract_count=0 trusted_count=0`, and the gate's verdict is its
+  own words — "nothing was proved and nothing claims to be". What the lane buys
+  is the negative: a claim that this code is proved, with no contracts behind
+  it, is now a build failure (T1), a `creusot-std` dependency that annotates nothing
+  is a failure here because `enforce_hollow` is set (T2), and every `#[trusted]`
+  axiom must be listed (T3). `PROOF-PROGRESS.adoc` records the state and what a
+  first real obligation requires.
+
+=== Fixed
+
+* The shared secret scanner's owner spelling is now recorded where it is
+  written, with the measurement behind it. The shared reusable lives at
+  `metadatastician/standards`: the repository was transferred to the
+  `metadatastician` organisation, GitHub's REST API follows the old name,
+  and the **Actions resolver does not**. Measured here, on the same pinned
+  commit, `uses: hyperpolymath/standards/...` starts no job at all — the
+  run is attributed to the workflow *file* rather than to the workflow,
+  with zero jobs and no log — while `uses: metadatastician/standards/...`
+  starts, runs and publishes the check.
+
+  That matters because the ruleset-required context `scan / gitleaks` is
+  produced by that call, and the failure is invisible: `gh pr checks`
+  shows nothing, because a rejected run produces no check run, and the
+  only symptom is `gh run list --json conclusion`. Two further failure
+  modes lose the same context the same way — a stale pin to a reusable
+  revision that asks for more permission than the caller grants
+  (`startup_failure`), and `secrets: inherit` against a reusable that
+  declares no secrets — and all three are now written down at the call
+  site.
+* The estate audit is no longer two generations stale.
+  `.github/workflows/main-estate-audit.yml` pinned cicd-suite `3bbdf75`, the
+  single-job 26-step audit. It now pins `bf7dd95`, whose reusable reports
+  the audit as five components (governance, hygiene, manifests, languages,
+  advisory) and includes the language gates added in cicd-suite#54.
+* `track-estate-audit.yml` was added: it moves every `cicd-suite` pin to
+  `cicd-suite` HEAD weekly and opens a pull request whose own gate runs are
+  the check. This repository has no `AUTOMATION_TOKEN` yet, so the run
+  *reports* the drift and says the bump was skipped, rather than failing
+  every Monday for a secret it does not have or claiming to have opened a
+  pull request it did not open.
+* The 27 stale composite actions under `.github/actions/` were deleted.
+  They were unreferenced copies of the estate's gates, two of them
+  (`prat-check`, `semantic-audit-check`) were stubs that could not fail.
+  The estate's own rule is that a consumer *calls* the reusable rather
+  than copying it; this repository now does that and nothing else.
+* The throwaway probe workflows `probe-kyaml-arm.yml` and
+  `probe-yaml-arm.yml` were deleted. Their own header said to remove them
+  with the branch that introduced them, and that branch is merged.
+
+* The gates this pull request adds were reviewed, and each was checked
+  against the code as it stands. The findings that named a real defect are
+  fixed, and the ones that do not are recorded rather than argued away.
+
+  **The provenance gate was not a gate.** It reported a suite that ran and
+  failed, and then carried on without failing the build: the failure flag
+  was never set, so a build could be green over a red suite whenever
+  another suite happened to occupy the same cells. The flag is set now.
+  The case count was also taken from the LAST `test result: ok.` line, so
+  a suite of many test binaries reported the size of the last one; the
+  counts are summed. And the ledger's `command` was a shell string handed
+  to `bash -c`; it is an ARGV LIST now and is executed directly, so a
+  ledger entry can no longer become shell code.
+
+  **The format ratchet could not read a file.** `ijson-jcs check` was
+  invoked without `--`, so a path beginning with a hyphen was read as an
+  option; and only the exit status was consulted, so a usage error was
+  read as "valid but not canonical", which is a pass. The verdict the tool
+  PRINTS must now agree with the status it returns, and only the three
+  documented verdicts are accepted. A `.jsonl` file is a sequence of
+  records rather than one document, and the tool reads whole documents
+  only, so each record is now canonicalised on its own. The JSON inventory
+  no longer uses globs: a glob let a file that nobody decided anything
+  about pass without a decision, and all ninety are now named.
+
+  **The self-tests asserted the wrong thing.** Each mutation now asserts
+  the DIAGNOSTIC it should produce, not merely a non-zero exit: a gate that
+  goes red for the wrong reason is as useless as one that never goes red.
+  Both self-tests also restored the working tree from the INDEX, which
+  their own runs had staged, so a mutation survived into the next run and
+  masked it. A third self-test is new:
+  `tests/sonar_fixture_gate_mutation_test.sh` plants eleven defects one at
+  a time and requires the fixture-aware Sonar gate to go red and name each
+  one. That gate had never been deliberately tripped.
+
+  **The Sonar configuration had five of its six criteria dropped.**
+  `sonar.issue.ignore.multicriteria` was assigned once per criterion, and
+  a properties file keeps only the LAST assignment of a key, so only the
+  final criterion was in force. The list is now one comma-separated value,
+  and the gate refuses a file that assigns the property more than once. The
+  file also claimed that SonarCloud's automatic analysis reads it; the
+  SonarSource documentation says the opposite, so the claim is corrected
+  and the gap is named in `docs/CI-CD.adoc` instead of being papered over.
+  The gate now also rejects a wildcard rule key and requires an expiry to
+  be a real calendar date strictly in the future.
+
+  **The benchmark harness could measure nothing.** The workloads were
+  `eval`ed from the frozen table, and the scan predicates asked only
+  whether the output contained a `schema_version`, which an empty report
+  satisfies. Nothing is `eval`ed now — each workload names a runner and a
+  checker, dispatched through an explicit allowlist — and the predicates
+  require the finding the positive fixture must produce, so a scan that
+  reports nothing is a broken scan and the harness says so.
+
+  Two defects in the *vendored* benchmark scripts are not patched here:
+  `scripts/proven-bench/` holds them byte-for-byte from
+  `hyperpolymath/proven-tests-and-benches` and a digest check proves it,
+  so a local patch would make the copy stop being the upstream copy. They
+  are reported upstream in `docs/handoffs/upstream-prompts.adoc`, prompt 8.
+
+=== Added
+
+* `docs/CI-CD.adoc`: the CI/CD contract — what runs, what is required, what
+  each gate may assume, and the failure modes this repository actually hit.
+* The #55/#56 production-hardening pass, recorded here so the log names it:
+  reconciled documentation and actual capabilities; SARIF invocation
+  notifications for skips and incompleteness (issue #32); artifact-correct
+  byte offsets, omitted for transcoded inputs (issue #33); inline and
+  project-scoped suppression with a compiled `pons.toml`; the
+  `catalogue`/`man`/`doctor`/`trace` commands generated from live
+  definitions; explicit ordered trace-protocol checking (`pons-protocols`);
+  the measured false-positive repairs to `read-before-init` (bounded
+  correlated-guard pruning, source-ordered pairing); and the e2e harness fix
+  that stopped exit codes being read stale across command substitutions.
+* Estate deed-era metadata (A2ML retired per owner rulings D99, D269c, D312,
+  D313): `pons-asinorum_chora.deed` (the repository's facts),
+  `0-AI-MANIFEST.deed` (the agent front door: purpose, routing, invariants,
+  attestation) and `coordination.k9` (the nerve receptor, schema 1.2.0).
+  Both deeds pass the estate's normative DEED linter (grammar v1.2.0); the
+  legacy `.machine_readable/` descriptiles remain as frozen source pointers
+  and are not extended.
+* DEED and K9 conformance lanes are PREPARED but not wirable from this
+  repository — measured, twice, on the first runs of this change: called at
+  the accepted pin (`cf8f9121`, the one the secret-scanner lane runs) and
+  at master, both calls die at job setup with `startup_failure`, no job and
+  no log. The variable is not the pin: it is the org Actions allowlist.
+  Under the estate's `selected` actions posture GitHub kills at startup any
+  `uses:` of a reusable workflow the org's live `patterns_allowed` does not
+  list; the secret-scanner reusable is listed, `deed-conformance.yml` and
+  `k9-conformance.yml` are not, and both workflow files here document the
+  measurement and the exact calls to restore once the estate lists them.
+  The conformance evidence of record meanwhile: both deeds pass the estate's
+  normative `deed_lint.js` (grammar v1.2.0); the six verb contracts are
+  adopted canon and conform under `k9-validate.sh` (layer 1; layers 2-3
+  skipped honestly, not run); `estate / manifests` passes on this tree.
+* `wiki/` reconciliation: Home, Roadmap and Rule-Catalogue now state the
+  live registry (13 rules over six grammars including PHP), what is
+  verified, and the open precision debt (issue #47) with its Wilson
+  interval.
+* The format policy gates. `ci/yaml-ratchet.kyaml` and
+  `ci/json-ratchet.kyaml` account for **every** YAML and JSON file in the
+  tree; a file that no ratchet accounts for fails the build. Every JSON
+  file must be valid I-JSON (RFC 7493); the declared subset must also be
+  RFC 8785 canonical. The tools are the estate's own — `yq` 4.53.3 and
+  `standards/scripts/kyaml-format.sh` for KYAML, `ijson-jcs` and
+  `standards/scripts/check-ijson-jcs.sh` for JSON — fetched at pinned
+  commits and verified by sha256, so no copy that can drift is carried
+  here. Estate-owned configuration is written as `.kyaml` with KYAML
+  content, per D280 and D307.
+* The testing framework, ported from
+  `hyperpolymath/proven-tests-and-benches`. `tests/proven/ledger.kyaml`
+  gives every suite a provenance tier (Actually-Proven, Provisionally-
+  Proven, Unproven) and places it in the estate's 18-category x 14-aspect
+  taxonomy lattice. A cell is covered only when a suite that actually ran
+  and passed occupies it, exactly as the framework's `coveredFrom` does.
+  The inventory is closed: a new test that nobody classified fails the
+  gate. `tests/DASHBOARD.adoc` is the declared map; the derived map is
+  written to `build/proven-report.json` and published in the CI job
+  summary.
+* `benches/pons_bench.sh` now writes a `proven-bench` JSON v1 document —
+  the format the framework's own regression checker reads — with a frozen
+  workload set and a per-iteration predicate. The framework's harness is
+  vendored byte-for-byte at a pinned revision with a digest check against
+  upstream.
+* The fixture-aware SonarCloud quality gate that
+  `docs/PR57-RECONCILIATION.adoc` recorded as outstanding.
+  `ci/sonar-fixture-diagnostics.kyaml` declares every diagnostic SonarCloud
+  is told to ignore, with an exact rule key, an exact file path, a reason,
+  an owner and an expiry; `sonar-project.properties` carries the matching
+  criteria and contains **no** `fixtures/**` pattern, so the corpus is
+  still analysed and a new diagnostic in a fixture is not waived by
+  anything. `tests/sonar_fixture_gate_test.sh` compares the two in both
+  directions and refuses a broad, undeclared or expired waiver.
+* The CI/CD squabbler gate. `hyperpolymath/cicd-squabbler`'s pinned,
+  sha256- and attestation-verified release installs and runs on every pull
+  request, and the pull request's gate is fetched and diagnosed. This is
+  the tool that would have named the `startup_failure` above on its first
+  run. The installation blocks; the diagnostic reports, because
+  `squabble fetch` needs Administration:read, which `GITHUB_TOKEN` does
+  not hold.
+=== Changed
+
+* The estate's format gates are enforced by *closed inventory* rather than
+  by scan. A scan reports what it finds and exits `0`; an inventory says
+  what each file is, and a file added without a decision fails the build.
+  Every gate here exits `2` — never `0` — when it cannot look, and every
+  gate has a companion test that plants one defect at a time and asserts
+  that the gate goes red and names it.
+* The six contractile K9 contracts (`adjust`, `bust`, `dust`, `intend`,
+  `must`, `trust`), `_base.ncl` and `INDEX.a2ml` are adopted from the
+  estate canon (metadatastician/standards at `8e48b1c`). The contracts now
+  carry the v1.0.0 pedigree — `schema_version`, `component_type`, declared
+  `capabilities`, honest `side_effects`, and the required signature block —
+  and import `../_base.ncl` directly; the phantom `../k9/template-*.k9.ncl`
+  imports (relocated estate-wide by ADR-001) are gone. All six conform
+  under `k9-validate.sh` (contract v1.0.0); Nickel layer 2 and the Ed25519
+  layer 3 were not run locally and are reported as skips, never passes —
+  CI's K9 lane runs layer 2 with pinned Nickel.
+* `contractiles/README.adoc` documents the relocated k9 layer (a signpost,
+  not a verb) instead of the superseded per-repo template exception.
+* The YAML ratchet's closed inventory accounts for the two new workflow
+  files, so the format gate stays total.
+
+
 * Add RSR capability metadata: machine-readable scorecard, descriptiles and
   rsr-profile under `.machine_readable/`.
 * Add an offline rootless container build (Containerfile, firewalld zone,
@@ -15,8 +290,9 @@
 * Record ADR-0005 (rookie scanner development direction).
 
 Deferred to follow-up work (see branch history at 172f455): the rookie
-repository-hygiene rules (assets/budget/documents/repository), the bounded
-text/spelling/OCR adapters and the event-trace protocol contracts. These
-require porting onto the current `pons-core` engine API (registry +
-`Rule{id, description, languages, check}`) rather than the superseded
-September-9 crate layout.
+repository-hygiene rules (assets/budget/documents/repository) and the
+bounded text/spelling/OCR adapters, still to be ported onto the current
+`pons-core` engine API (registry + `Rule{id, description, languages,
+check}`) rather than the superseded September-9 crate layout. The
+event-trace protocol contracts are no longer deferred: `pons-protocols`
+and the `pons trace` command shipped in the #55 hardening pass.

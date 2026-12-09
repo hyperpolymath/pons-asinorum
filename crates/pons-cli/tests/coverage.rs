@@ -36,6 +36,13 @@ fn no_input_is_not_success_even_without_strict_flag() {
         let out = t.scan(&["--format", format]);
         assert_eq!(out.status.code(), Some(2));
         assert!(String::from_utf8_lossy(&out.stdout).contains("no-applicable-input"));
+        if format == "sarif" {
+            let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(
+                report["runs"][0]["invocations"][0]["executionSuccessful"],
+                false
+            );
+        }
     }
 }
 #[test]
@@ -55,7 +62,7 @@ fn inventory_accounts_for_supported_unsupported_excluded_and_parse_error() {
     let out = t.scan(&["--format", "json", "--fail-on-skips"]);
     assert_eq!(out.status.code(), Some(2));
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(v["schema_version"], "0.4.0");
+    assert_eq!(v["schema_version"], "0.5.0");
     let inv = v["scanned"]["inventory"].as_array().unwrap();
     assert_eq!(inv.len(), 7);
     for (name, status) in [
@@ -74,6 +81,154 @@ fn inventory_accounts_for_supported_unsupported_excluded_and_parse_error() {
         );
     }
     assert_eq!(v["scanned"]["coverage_status"], "partial");
+}
+
+#[test]
+fn only_parse_errors_are_partial_coverage_not_no_applicable_input() {
+    let t = Temp::new();
+    fs::write(t.0.join("invalid.jsx"), "const view = <svg in= />;").unwrap();
+    let out = t.scan(&["--format", "json", "--fail-on-skips"]);
+    assert_eq!(out.status.code(), Some(2));
+    let mut report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["scanned"]["files"], 0);
+    assert_eq!(report["scanned"]["coverage_status"], "partial");
+    assert_eq!(report["scanned"]["inventory"][0]["outcome"], "parse-error");
+    assert!(pons_core::report::validate::validate(&report.to_string()).is_ok());
+    let mut frozen = report.clone();
+    frozen["schema_version"] = "0.4.0".into();
+    frozen["scanned"]["coverage_status"] = "no-applicable-input".into();
+    frozen["evidence_contract"]["execution_outcome"] = "no-applicable-input".into();
+    let counts = frozen["counts"].as_object_mut().unwrap();
+    counts.remove("actionable");
+    counts.remove("demoted_speculative");
+    let validated = pons_core::report::validate::validate(&frozen.to_string());
+    assert!(
+        validated.is_ok(),
+        "frozen parse-only report rejected: {validated:?}"
+    );
+    frozen["scanned"]["coverage_status"] = "partial".into();
+    frozen["evidence_contract"]["execution_outcome"] = "partial".into();
+    frozen["scanned"]["coverage_failures"] =
+        serde_json::json!(["required JavaScript coverage failed"]);
+    assert!(pons_core::report::validate::validate(&frozen.to_string()).is_ok());
+    frozen["evidence_contract"]["execution_outcome"] = "no-applicable-input".into();
+    assert!(pons_core::report::validate::validate(&frozen.to_string()).is_err());
+    let default = t.scan(&["--format", "json"]);
+    assert_eq!(default.status.code(), Some(2));
+    let default_report: Value = serde_json::from_slice(&default.stdout).unwrap();
+    assert_eq!(default_report["scanned"]["coverage_status"], "partial");
+    assert!(pons_core::report::validate::validate(&default_report.to_string()).is_ok());
+    report["scanned"]["coverage_status"] = "no-applicable-input".into();
+    report["evidence_contract"]["execution_outcome"] = "no-applicable-input".into();
+    assert!(pons_core::report::validate::validate(&report.to_string()).is_err());
+    let sarif = t.scan(&["--format", "sarif", "--fail-on-skips"]);
+    assert_eq!(sarif.status.code(), Some(2));
+    let sarif: Value = serde_json::from_slice(&sarif.stdout).unwrap();
+    let invocation = &sarif["runs"][0]["invocations"][0];
+    assert_eq!(invocation["executionSuccessful"], true);
+    assert_eq!(invocation["properties"]["coverageStatus"], "partial");
+    assert_eq!(
+        invocation["toolExecutionNotifications"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn jsx_keyword_attributes_reach_analysis_and_validate() {
+    let t = Temp::new();
+    fs::write(
+        t.0.join("filter.jsx"),
+        r#"const view = <svg><feMergeNode in="SourceGraphic" /></svg>;"#,
+    )
+    .unwrap();
+    let out = t.scan(&[
+        "--format",
+        "json",
+        "--fail-on-skips",
+        "--require-language",
+        "javascript",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["scanned"]["files"], 1);
+    assert_eq!(
+        report["scanned"]["coverage_status"],
+        "complete-within-policy"
+    );
+    assert!(report["scanned"]["skipped"].as_array().unwrap().is_empty());
+    assert!(pons_core::report::validate::validate(&report.to_string()).is_ok());
+}
+
+#[test]
+fn relative_cli_inputs_emit_absolute_roots() {
+    let t = Temp::new();
+    fs::write(t.0.join("input.js"), "const value = 1;").unwrap();
+    for extra in [&[][..], &["--lang", "javascript"][..]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_pons"))
+            .current_dir(&t.0)
+            .args(["scan", "input.js", "--format", "json"])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0));
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let expected = if extra.is_empty() {
+            t.0.join("input.js")
+        } else {
+            t.0.clone()
+        };
+        assert_eq!(
+            PathBuf::from(report["scanned"]["root"].as_str().unwrap()),
+            expected
+        );
+        assert!(pons_core::report::validate::validate(&report.to_string()).is_ok());
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_pons"))
+        .current_dir(&t.0)
+        .args(["scan", ".", "--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        PathBuf::from(report["scanned"]["root"].as_str().unwrap()),
+        t.0
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn relative_posix_colon_and_backslash_filename_keeps_its_evidence_boundary() {
+    let t = Temp::new();
+    let file = r"a:b\c.php";
+    fs::write(
+        t.0.join(file),
+        "<?php function render() { echo $_GET['x']; }\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_pons"))
+        .current_dir(&t.0)
+        .args(["scan", file, "--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(!report["evidence_contract"]["records"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    for record in report["evidence_contract"]["records"].as_array().unwrap() {
+        assert_eq!(record["path"], "a:b/c.php");
+    }
+    assert!(pons_core::report::validate::validate(&report.to_string()).is_ok());
 }
 #[test]
 fn absent_required_language_cannot_be_suppressed() {
