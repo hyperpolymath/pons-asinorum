@@ -269,3 +269,213 @@ fn a_finding_outside_the_scan_root_is_rejected() {
         String::from_utf8_lossy(&rejected.stderr)
     );
 }
+
+#[test]
+fn a_relative_windows_report_validates_on_every_reader_host() {
+    fn rebase(value: &mut Value, root: &str) {
+        match value {
+            Value::String(text) => {
+                if let Some(suffix) = text.strip_prefix(root) {
+                    *text = format!("repo{suffix}").replace('/', "\\");
+                }
+            }
+            Value::Array(values) => values.iter_mut().for_each(|value| rebase(value, root)),
+            Value::Object(values) => values.values_mut().for_each(|value| rebase(value, root)),
+            _ => (),
+        }
+    }
+    let fixture = Fixture::new();
+    let mut report = fixture.scan();
+    let root = report["scanned"]["root"].as_str().unwrap().to_owned();
+    rebase(&mut report, &root);
+    assert_eq!(report["scanned"]["root"], "repo");
+    let result = fixture.validate(&report);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+#[test]
+fn ambiguous_legacy_paths_require_one_consistent_record_and_fingerprint() {
+    use pons_core::{corroborate::fingerprint_of, finding::EvidenceClass};
+    fn replace_path(value: &mut Value, original: &str, replacement: &str) {
+        match value {
+            Value::String(text) if text == original => *text = replacement.into(),
+            Value::Array(values) => values
+                .iter_mut()
+                .for_each(|v| replace_path(v, original, replacement)),
+            Value::Object(values) => values
+                .values_mut()
+                .for_each(|v| replace_path(v, original, replacement)),
+            _ => (),
+        }
+    }
+    let fixture = Fixture::new();
+    let original = fixture.scan();
+    let original_file = original["findings"][0]["location"]["file"]
+        .as_str()
+        .unwrap();
+    for (root, file, key, conflicting_key) in [
+        (
+            "//server/share",
+            r"//server/share\sample.php",
+            "sample.php",
+            "server/share/sample.php",
+        ),
+        (
+            "repo",
+            r"repo\sub/sample.php",
+            "repo/sub/sample.php",
+            "sub/sample.php",
+        ),
+        (
+            r"src\sample.php",
+            r"src\sample.php",
+            "sample.php",
+            "src/sample.php",
+        ),
+        (
+            r"src\sample.php",
+            r"src\sample.php",
+            "src/sample.php",
+            "sample.php",
+        ),
+    ] {
+        let mut report = original.clone();
+        replace_path(&mut report, original_file, file);
+        report["scanned"]["root"] = json!(root);
+        for finding in report["findings"].as_array_mut().unwrap() {
+            let evidence: EvidenceClass =
+                serde_json::from_value(finding["evidence"].clone()).unwrap();
+            let line = finding["location"]["line_start"].as_u64().unwrap() as usize;
+            finding["semantic_fingerprint"] = json!(fingerprint_of(key, line, evidence));
+        }
+        for record in report["evidence_contract"]["records"]
+            .as_array_mut()
+            .unwrap()
+        {
+            record["path"] = json!(key);
+        }
+        let result = fixture.validate(&report);
+        assert!(
+            result.status.success(),
+            "{key}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let frozen_result = fixture.validate(&as_0_4_0(&report));
+        assert!(
+            frozen_result.status.success(),
+            "frozen {key}: {}",
+            String::from_utf8_lossy(&frozen_result.stderr)
+        );
+        report["evidence_contract"]["records"][0]["path"] = json!(conflicting_key);
+        assert_eq!(
+            fixture.validate(&report).status.code(),
+            Some(2),
+            "mixed interpretations accepted"
+        );
+    }
+}
+
+/// The writer keys a file by component (`Path::strip_prefix`), so a `.` next to
+/// the scan root never reaches a key; the reader has to derive the same one.
+/// The report here is this build's own output, not a hand-made document.
+#[test]
+fn a_component_equivalent_file_spelling_validates_with_the_writer_key() {
+    use pons_core::{
+        corroborate::fingerprint_of, engine::Engine, finding::EvidenceClass, lang::Lang,
+        source::DiscoveredFile,
+    };
+    fn rebase(value: &mut Value, root: &str, separator: &str) {
+        match value {
+            Value::String(text) => {
+                if let Some(suffix) = text.strip_prefix(root) {
+                    *text = format!("repo{}", suffix.replace(['/', '\\'], separator));
+                }
+            }
+            Value::Array(values) => values
+                .iter_mut()
+                .for_each(|value| rebase(value, root, separator)),
+            Value::Object(values) => values
+                .values_mut()
+                .for_each(|value| rebase(value, root, separator)),
+            _ => (),
+        }
+    }
+    fn accepted(fixture: &Fixture, report: &Value, what: &str) {
+        for (version, document) in [("0.5.0", report.clone()), ("0.4.0", as_0_4_0(report))] {
+            let result = fixture.validate(&document);
+            assert!(
+                result.status.success(),
+                "{what} as {version}: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+    }
+    let fixture = Fixture::new();
+    // The CLI makes its root absolute and walks it, so it never names a file
+    // through a `.` component. The public `scan_files` API can.
+    let spelled = fixture.src.join(".").join("sample.php");
+    let scanned = Engine::new(pons_rules::registry::RuleRegistry::all()).scan_files(
+        &fixture.src,
+        &[DiscoveredFile {
+            path: spelled.clone(),
+            lang: Lang::Php,
+        }],
+    );
+    let native: Value =
+        serde_json::from_str(&pons_core::report::json::render(&scanned).unwrap()).unwrap();
+    assert_eq!(
+        native["findings"][0]["location"]["file"],
+        json!(spelled.display().to_string()),
+        "the report must carry the spelling under test"
+    );
+    assert_eq!(
+        native["evidence_contract"]["records"][0]["path"],
+        "sample.php"
+    );
+    accepted(&fixture, &native, "the native report");
+
+    // The same report under a relative root label, in each separator style.
+    // No writer emits the lexical `./sample.php`: it is refused as a record
+    // path, as a fingerprint input, as both together, and in a frozen report.
+    let root = native["scanned"]["root"].as_str().unwrap().to_owned();
+    let lexical = "./sample.php";
+    for (separator, file) in [("/", "repo/./sample.php"), ("\\", r"repo\.\sample.php")] {
+        let mut relative = native.clone();
+        rebase(&mut relative, &root, separator);
+        assert_eq!(relative["scanned"]["root"], "repo");
+        assert_eq!(relative["findings"][0]["location"]["file"], file);
+        accepted(&fixture, &relative, file);
+
+        let evidence: EvidenceClass =
+            serde_json::from_value(relative["findings"][0]["evidence"].clone()).unwrap();
+        let line = relative["findings"][0]["location"]["line_start"]
+            .as_u64()
+            .unwrap() as usize;
+        for (record, fingerprint) in [(true, false), (false, true), (true, true)] {
+            let mut forged = relative.clone();
+            if record {
+                forged["evidence_contract"]["records"][0]["path"] = json!(lexical);
+            }
+            if fingerprint {
+                forged["findings"][0]["semantic_fingerprint"] =
+                    json!(fingerprint_of(lexical, line, evidence));
+            }
+            assert_eq!(
+                fixture.validate(&forged).status.code(),
+                Some(2),
+                "{file}: lexical key accepted (record {record}, fingerprint {fingerprint})"
+            );
+        }
+        let mut frozen = as_0_4_0(&relative);
+        frozen["evidence_contract"]["records"][0]["path"] = json!(lexical);
+        assert_eq!(
+            fixture.validate(&frozen).status.code(),
+            Some(2),
+            "{file}: lexical key accepted in a frozen report"
+        );
+    }
+}

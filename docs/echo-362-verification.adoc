@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: CC-BY-SA-4.0
+= Echo Types scanner follow-up — 7 November 2026
+
+== Scope and correction
+
+The baseline is PONS `b9ab55c6973514a731c7659a2fbee21b5037b1ef`.
+The source reproducer is echo-types `ebde9ac4e1a9f115b441c642c82aced1316c5983`,
+`docs/echo-types/prototypes/warrant_debugger_prototype.jsx`.
+Its valid SVG keyword attribute `in="SourceGraphic"` fails with upstream
+JavaScript grammar 0.25.0. The final repair patches that grammar's JSX
+identifier context, retaining modern `using` and `await using` declarations.
+An earlier 0.23.1 compatibility pin is superseded because it lost that syntax.
+There is no source rewriting, TSX fallback or acceptance of recovered error
+trees. `vendor/tree-sitter-javascript/PATCHES.adoc` pins the upstream source,
+generator, patch and generated output. The tree-sitter core and TypeScript/TSX
+grammar remain unchanged.
+
+When every supported source fails parsing, the report now says `partial`,
+not `no-applicable-input`. Report validation independently rejects the old
+misclassification for current reports; genuine frozen 0.4.0 artifacts retain
+their old status semantics. SARIF marks completed parse-only scans as partial
+execution with diagnostics. Unsupported Agda inputs remain explicitly unsupported;
+this repair does not add an Agda analyser or constitute browser execution.
+
+== Executed local evidence
+
+Rust 1.99.1 on a case-sensitive Linux filesystem:
+
+* The grammar/report repair passed 257 Linux test executions. Windows checks
+  also exposed Unix-only permission fixtures and a rooted-path validation gap;
+  those have explicit platform guards and a real Windows regression check.
+  Final hosted checks are separate from this local evidence.
+* The final Windows workspace suite passed 253 test executions, and all-targets
+  Clippy with warnings denied passed. POSIX permission fixtures remain Unix
+  checks rather than being claimed as executed on Windows.
+* The exact JSX source above: one file analysed, zero findings, zero skips,
+  complete-within-policy for that single-file invocation, exit 0, with
+  `--no-speculative --fail-on error --fail-on-skips --require-language javascript`.
+* New parser controls accept JSX keyword attributes and modern resource
+  declarations, and reject malformed JSX and keywords in JavaScript positions.
+  CLI controls check real analysis, partial coverage on parsing failure,
+  report validity, SARIF status, frozen-reader compatibility and rejection of
+  a forged current-format no-applicable-input status. The full Echo snapshot
+  now yields three analysed JavaScript/JSX files, eight heuristic warnings and
+  21 explicit skips; its overall coverage remains partial.
+
+Hosted CI and review results are recorded by the change's pull request;
+these local results are not a claim that those checks already completed.
+
+== Formal verification plan and trust boundary
+
+Creusot with Pearlite contracts: `OPEN`, not run for this repair.
+Verus: `OPEN`, not run for this repair. The Rust regressions above are tests,
+not formal proofs of parser correctness or the coverage classification.
+Pearlite is Creusot's specification language, not a third verifier.
+
+The third-party grammar's JavaScript/JSX semantics remain a dependency
+assumption (`ASSUMED`), with upstream commit, local patch and generator digest recorded in
+`vendor/tree-sitter-javascript/PATCHES.adoc`. This is modified vendored
+source; its path dependency has no registry checksum. The MIT licence is
+unchanged. A future grammar update must pass the regressions, regeneration
+check and complete existing suite before adoption.
+
+== Review follow-up
+
+The next patch extends JSX keywords to member names, removes the invalid
+`export` expression alternative, and repairs CR-only and identifier-boundary
+automatic semicolon handling. It includes the upstream parameter-highlight
+query referenced by the grammar manifest. The receipt is
+`0.25.0+jsx-keywords.3`.
+
+`pons-core` directly depends on the vendored grammar so a downstream Git or
+path consumer receives the same parser. It is explicitly non-publishable
+until a distributable grammar package is provided; a root-only Cargo patch
+cannot guarantee registry consumers receive the repaired code.
+
+Report validation retains both historically accepted 0.4.0 zero-file
+classifications when explicit coverage failures justify partial coverage.
+Coverage and execution outcomes must still agree. Portable path checks
+reject drive prefixes and escaping parents on every host, while permitting
+non-escaping parent components. Default parse-only CLI coverage is exercised.
+The generator download requires HTTPS for the original URL and redirects,
+in addition to its pinned digest. Hosted PR checks record final verification.
+
+The subsequent portability review preserves POSIX single-file basename
+boundaries before display normalization. A successfully stripped scan-root
+prefix distinguishes in-root colon filenames from drive-qualified paths that
+were never inside the root. Both are checked independently of the reader host.
+The updated Windows workspace suite passed 258 test executions; all-target
+Clippy, eight parser regressions and the 116-parse upstream corpus passed.
+The generator provenance is unchanged; the external scanner revision advances
+with the explicit Unicode boundary repair.
+
+The subsequent review identified ambiguous relative source paths. Normal CLI
+scans (including forced grammars) and `Engine::scan` now use absolute roots,
+so POSIX filenames resembling drive paths remain recognisable as POSIX input.
+The reader derives relative Windows directory paths from their separators,
+independently of its own operating system. Regression reports are rebased to
+Windows relative syntax and validated on both hosted operating systems.
+
+Historical path behaviour was checked against commits `6a20ca7` and
+`84f58f9`: those implementations determined the parent before replacing
+backslashes. On POSIX, a single file `/tmp/a\b.py` therefore produced
+`a/b.py`, as the current regression requires. The later temporary early-
+normalisation bug is not adopted as the frozen 0.4.0 format's semantics.
+Old reports with intrinsically ambiguous relative roots lack explicit
+producer-platform metadata. The reader preserves both POSIX and Windows
+interpretations and requires the record path and semantic fingerprint to
+agree on the same one. Native writers retain the original path behaviour.
+This establishes internal consistency, not a unique historical filesystem
+identity. Tests cover both 0.4.0 and 0.5.0 legacy forms and reject mixed
+interpretations; the Windows workspace suite passed 261 test executions,
+with all-target Clippy and the eight CLI contract tests passing.
+
+== Component-equivalent paths: 10 November 2026
+
+The review of #73 left one finding open. The writer and the reader disagreed
+on a file named through a component that `std::path` drops. For root `repo`
+and file `repo/./a.php`, the writer (`Path::strip_prefix`) keys `a.php`. The
+reader removed the literal prefix `repo/` and derived `./a.php`.
+
+Reproduced at `612145d805c6ec519d60fc65e406e9c091462848` on x86_64 Linux with
+rustc 1.97.1 (`8bab26f4f`), the `rust-toolchain.toml` pin:
+
+* `Engine::scan_files` wrote record path `sample.php` for the file
+  `<root>/./sample.php`. `pons validate-report` rejected that report with
+  `semantic fingerprint mismatch` as 0.5.0, and with `record/finding mismatch`
+  as its frozen 0.4.0 projection.
+* The same disagreement occurred for `repo/./sub/a.php`, `repo//a.php`,
+  `repo/a.php/.`, the root spelling `repo/.`, the absolute form
+  `/tmp/repo/./a.php`, and one file named twice (file `repo/./a.php`, root
+  `repo/a.php`).
+* Not affected: the root spelling `repo//`, `./a.php` below `.`, and spelling
+  after the first kept component (`repo/sub/./a.php` is `sub/./a.php` on both
+  sides).
+* The Windows spelling `repo\.\a.php` does not reproduce on a POSIX writer,
+  which keeps the string as one name. The reader's Windows reading had the
+  defect (`./a.php`). A Windows writer was not run locally.
+
+The reader now derives each reading with the writer's rule. It compares
+components (the root, then every name; empty components and every `.` except
+a leading one are dropped; `..` is kept) and returns the producer's spelling
+from the next component to the end of the last one. The writer, the
+fingerprint, the validator rule that requires one reading, and both schemas
+are unchanged, so current and frozen keys are unchanged. The lexical
+`./a.php` is not an additional candidate.
+
+Controls added:
+
+* `component_equivalent_spellings_have_the_writer_key` gives the exact POSIX
+  and Windows reading for each case above. It compares the native writer with
+  the reading of the host that runs it.
+* `the_host_reading_is_the_native_writer_on_every_short_path` compares the
+  native writer with the host reading for every path of up to six characters
+  over a name, `.` and the host separators, against every root of up to four:
+  132,253 pairs on Linux. Windows paths that need a prefix are not generated.
+* `a_component_equivalent_file_spelling_validates_with_the_writer_key` drives
+  this build's own `scan_files` report through `pons validate-report`, as
+  0.5.0 and as 0.4.0, with its absolute root and with the relative label
+  `repo` in both separator styles. It rejects `./sample.php` as a record path,
+  as a fingerprint input, as both together, and in a frozen report.
+
+Local results on the fix: `cargo fmt --check` and all-target Clippy with
+warnings denied passed. `cargo test --workspace --no-fail-fast` as root gave
+266 passed and 3 failed. The three are the POSIX permission fixtures, which
+refuse to run as root; they fail identically at `612145d` (263 passed, 3
+failed). The `pons-core` unit binary run as uid 1000 passed 146 of 146.
+`tests/e2e.sh` on the release build gave 46 passed, 0 failed, 0 skipped, and
+`tests/doc_drift.sh` passed. Three deliberate reader mutations (keep interior
+`.`, drop the parent rule, keep trailing components) each failed both new
+unit tests; the mutations are not committed.
+
+Limits. Drive, UNC and verbatim prefixes remain ordinary names in the reader,
+as at `612145d`: a drive-letter case difference, a bare `C:` root and `.`
+below a `\\?\` root are not modelled, and nothing here tests them. No Windows
+host ran these tests locally; the hosted Linux and Windows checks belong to
+the pull request. Creusot with Pearlite contracts and Verus remain `OPEN`, not
+run. The tests, including the exhaustive comparison, are tests and not proofs.

@@ -158,7 +158,17 @@ fn validate_value(v: Value) -> Result<String> {
             );
         }
     }
-    let status = if analysed == 0 {
+    // Preserve the zero-file classification written by frozen 0.4.0 scanners.
+    // Current writers distinguish unsupported input from supported parse failures.
+    let status = if analysed == 0
+        && (version == "0.4.0"
+            || (failures.is_empty()
+                && inventory.iter().all(|entry| {
+                    matches!(
+                        entry.outcome,
+                        Outcome::Unsupported | Outcome::ExcludedByPolicy
+                    )
+                }))) {
         "no-applicable-input"
     } else if !skipped.is_empty()
         || !failures.is_empty()
@@ -170,10 +180,18 @@ fn validate_value(v: Value) -> Result<String> {
     } else {
         "complete-within-policy"
     };
+    // Earlier 0.4.0 readers accepted both frozen writer output and partial
+    // zero-file reports with explicit failures. The envelope below still
+    // requires execution_outcome to agree with the declared coverage status.
+    let frozen_partial = version == "0.4.0"
+        && analysed == 0
+        && !failures.is_empty()
+        && s["coverage_status"] == "partial";
     ensure!(
-        s["coverage_status"] == status,
+        s["coverage_status"] == status || frozen_partial,
         "coverage status contradicts inventory"
     );
+    let status = if frozen_partial { "partial" } else { status };
     if analysed == 0 || !failures.is_empty() {
         ensure!(
             code.is_null() || code.as_u64() == Some(2),
@@ -222,11 +240,11 @@ fn validate_value(v: Value) -> Result<String> {
         // is right for rendering and wrong for a join key, so it is refused.
         if has_corroboration {
             let file = location["file"].as_str().context("missing finding file")?;
-            let relative = crate::evidence::relative_path(file, root);
+            let candidates = crate::evidence::path_candidates(file, root);
             ensure!(
-                !std::path::Path::new(&relative).is_absolute()
-                    && !relative.starts_with("../")
-                    && relative != "..",
+                candidates
+                    .iter()
+                    .any(|(path, stripped)| is_root_relative(path, *stripped)),
                 "finding path is not inside the scan root"
             );
         }
@@ -239,13 +257,12 @@ fn validate_value(v: Value) -> Result<String> {
             let line = location["line_start"]
                 .as_u64()
                 .context("missing finding line")? as usize;
-            let expected = crate::corroborate::fingerprint_of(
-                &crate::evidence::relative_path(file, root),
-                line,
-                evidence,
-            );
             ensure!(
-                f["semantic_fingerprint"] == expected.as_str(),
+                crate::evidence::path_candidates(file, root)
+                    .iter()
+                    .any(|(path, stripped)| is_root_relative(path, *stripped)
+                        && f["semantic_fingerprint"]
+                            == crate::corroborate::fingerprint_of(path, line, evidence)),
                 "semantic fingerprint mismatch"
             );
         }
@@ -300,7 +317,15 @@ fn validate_value(v: Value) -> Result<String> {
             r.rule == f["rule_id"]
                 && serde_json::to_value(r.tier)? == f["tier"]
                 && serde_json::to_value(r.evidence)? == f["evidence"]
-                && r.path == crate::evidence::relative_path(file, root)
+                && crate::evidence::path_candidates(file, root)
+                    .iter()
+                    .any(|(path, stripped)| r.path == *path
+                        && (!has_corroboration
+                            || (is_root_relative(path, *stripped)
+                                && f["semantic_fingerprint"]
+                                    == crate::corroborate::fingerprint_of(
+                                        path, r.line, r.evidence
+                                    ))))
                 && Some(r.line as u64) == f["location"]["line_start"].as_u64()
                 && r.trace == f["evidence_note"]
                 && r.counterconditions == counterconditions
@@ -353,5 +378,52 @@ mod tests {
         assert!(validator.is_valid(&value));
         value["findings"][0]["evidence"] = serde_json::json!("PROTOCOL");
         assert!(!validator.is_valid(&value));
+    }
+}
+
+// Report paths are portable data, not paths on the reader's filesystem.
+// Reject drive prefixes on every host. Permit lexical parents only when
+// they cannot escape the root; retain spelling so frozen fingerprints agree.
+fn is_root_relative(path: &str, stripped: bool) -> bool {
+    let path = path.replace('\\', "/");
+    if path.starts_with('/') || (!stripped && path.as_bytes().get(1) == Some(&b':')) {
+        return false;
+    }
+    let mut depth = 0usize;
+    for component in path.split('/') {
+        match component {
+            "" | "." => (),
+            ".." => {
+                if depth == 0 {
+                    return false;
+                }
+                depth -= 1;
+            }
+            _ => depth += 1,
+        }
+    }
+    depth > 0
+}
+
+#[cfg(test)]
+mod portable_path_tests {
+    use super::is_root_relative;
+    #[test]
+    fn portable_paths_cannot_escape_but_may_cancel_components() {
+        for path in [
+            "C:/outside/a.php",
+            "C:a.php",
+            "C:\\outside\\a.php",
+            "/a.php",
+            "../a.php",
+            "sub/../../a.php",
+            "//server/share/a.php",
+        ] {
+            assert!(!is_root_relative(path, false), "accepted {path}");
+        }
+        for path in ["a.php", "sub/../a.php", "sub/./a.php"] {
+            assert!(is_root_relative(path, false), "rejected {path}");
+        }
+        assert!(is_root_relative("a:b.py", true));
     }
 }
