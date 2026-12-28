@@ -87,7 +87,7 @@ permissions:
 
 jobs:
   creusot:
-    uses: hyperpolymath/cicd-suite/.github/workflows/creusot-gate.yml@bf7dd95cf49733019343ff485c2f45c6b261839c # cicd-suite main
+    uses: hyperpolymath/proven-cicd-and-workflows/.github/workflows/creusot-gate.yml@ccc291461f2a0eecc96112c186a6bcab8720341e # cicd-suite main
     # A creusot-std dependency that annotates nothing is a hollow dependency:
     # this repository adds one only when it also writes the contract, so the
     # warning is escalated to a failure. It costs nothing today — there is no
