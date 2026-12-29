@@ -64,11 +64,11 @@ jobs:
         run: |
           set -euo pipefail
           curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
-            https://raw.githubusercontent.com/hyperpolymath/standards/75bd5994470661a099df562d6d5ad2fe744dbd66/scripts/kyaml-format.sh \
+            https://raw.githubusercontent.com/metadatastician/standards/75bd5994470661a099df562d6d5ad2fe744dbd66/scripts/kyaml-format.sh \
             --output "$RUNNER_TEMP/kyaml-format.sh"
           echo "5fddd58fc8cbd2b68766ef5b4b5ba39f299da3f27252ae6cdcff0a641bbaef18  $RUNNER_TEMP/kyaml-format.sh" | sha256sum --check --strict
           curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
-            https://raw.githubusercontent.com/hyperpolymath/standards/75bd5994470661a099df562d6d5ad2fe744dbd66/scripts/check-ijson-jcs.sh \
+            https://raw.githubusercontent.com/metadatastician/standards/75bd5994470661a099df562d6d5ad2fe744dbd66/scripts/check-ijson-jcs.sh \
             --output "$RUNNER_TEMP/check-ijson-jcs.sh"
           echo "b9230a11f9f36275a1fa138fc4dad01d0cbca4b4fb3a3e24eee3ac82ab91d5c3  $RUNNER_TEMP/check-ijson-jcs.sh" | sha256sum --check --strict
 
